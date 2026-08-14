@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<body style="margin:0">
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 100);
+camera.position.z = 2;
+
+const renderer = new THREE.WebGLRenderer();
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// 평면 하나 (셰이더를 칠할 도화지)
+const geometry = new THREE.PlaneGeometry(2, 2);
+
+
+
+
+// ★ 여기가 새로운 것: ShaderMaterial
+const material = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 }
+  },
+  vertexShader: `
+    void main() {
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    void main() {
+    float r = sin(gl_FragCoord.x * 0.05 + uTime * 2.0) * 0.5 + 0.5;
+    gl_FragColor = vec4(r, r * 0.3, 0.0, 1.0);
+    }
+  `
+
+  
+});
+
+const plane = new THREE.Mesh(geometry, material);
+scene.add(plane);
+const clock = new THREE.Clock();
+
+
+function animate() {
+  requestAnimationFrame(animate);
+  material.uniforms.uTime.value = clock.getElapsedTime();  // 먼저 값 갱신
+  renderer.render(scene, camera);                          // 그다음 그림
+}
+animate();
+</script>
+</body>
+</html>
