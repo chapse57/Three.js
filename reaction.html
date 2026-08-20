@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<body style="margin:0; overflow:hidden">
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const W = 1024, H = 1024;   // 시뮬레이션 해상도 (정사각형)
+
+const renderer = new THREE.WebGLRenderer();
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// 시뮬레이션용 카메라(2D 평면을 정면에서 딱 맞게 보는 카메라)
+const simCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+// ── 핑퐁 버퍼: 텍스처 두 장 (하나는 읽기, 하나는 쓰기)
+const options = {
+  minFilter: THREE.NearestFilter,
+  magFilter: THREE.NearestFilter,
+  format: THREE.RGBAFormat,
+  type: THREE.FloatType
+};
+let rtA = new THREE.WebGLRenderTarget(W, H, options);
+let rtB = new THREE.WebGLRenderTarget(W, H, options);
+
+// ── 1단계: 초기 상태 만들기 (가운데에 씨앗 뿌리기)
+const initMaterial = new THREE.ShaderMaterial({
+  uniforms: { uResolution: { value: new THREE.Vector2(W, H) } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    varying vec2 vUv;
+    void main() {
+      // R채널 = 화학물질 A (기본 1.0으로 가득)
+      // G채널 = 화학물질 B (기본 0.0, 씨앗 자리만 1.0)
+      float b = 0.0;
+      vec2 c = vUv - 0.5;
+      if (length(c) < 0.03) b = 1.0;               // 가운데 원형 씨앗
+      if (abs(c.x) < 0.15 && abs(c.y) < 0.01) b = 1.0;  // 가로 막대 씨앗
+      gl_FragColor = vec4(1.0, b, 0.0, 1.0);
+    }
+  `
+});
+
+// ── 2단계: 시뮬레이션 (매 프레임 이전 상태 읽어서 다음 상태 계산)
+const simMaterial = new THREE.ShaderMaterial({
+  uniforms: {
+    uPrev: { value: null },                                  // 이전 프레임 상태
+    uTexel: { value: new THREE.Vector2(1.0/W, 1.0/H) },      // 픽셀 하나 크기
+    uFeed: { value: 0.014 },                                 // 공급률
+    uKill: { value: 0.054 },                                 // 제거율
+    uDiffA: { value: 1.0 },
+    uDiffB: { value: 0.5 }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D uPrev;
+    uniform vec2 uTexel;
+    uniform float uFeed, uKill, uDiffA, uDiffB;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 ab = texture2D(uPrev, vUv).rg;   // 내 위치의 A, B 농도
+      float a = ab.r;
+      float b = ab.g;
+
+      // ── 라플라시안: 주변 9칸을 가중치로 평균 → '확산'을 계산
+      vec2 lap = vec2(0.0);
+      lap += texture2D(uPrev, vUv + vec2(-1.0, -1.0) * uTexel).rg * 0.05;
+      lap += texture2D(uPrev, vUv + vec2( 0.0, -1.0) * uTexel).rg * 0.2;
+      lap += texture2D(uPrev, vUv + vec2( 1.0, -1.0) * uTexel).rg * 0.05;
+      lap += texture2D(uPrev, vUv + vec2(-1.0,  0.0) * uTexel).rg * 0.2;
+      lap += texture2D(uPrev, vUv                                ).rg * -1.0;
+      lap += texture2D(uPrev, vUv + vec2( 1.0,  0.0) * uTexel).rg * 0.2;
+      lap += texture2D(uPrev, vUv + vec2(-1.0,  1.0) * uTexel).rg * 0.05;
+      lap += texture2D(uPrev, vUv + vec2( 0.0,  1.0) * uTexel).rg * 0.2;
+      lap += texture2D(uPrev, vUv + vec2( 1.0,  1.0) * uTexel).rg * 0.05;
+
+      // ── Gray-Scott 방정식
+      float reaction = a * b * b;
+      float newA = a + (uDiffA * lap.r - reaction + uFeed * (1.0 - a));
+      float newB = b + (uDiffB * lap.g + reaction - (uKill + uFeed) * b);
+
+      gl_FragColor = vec4(clamp(newA, 0.0, 1.0), clamp(newB, 0.0, 1.0), 0.0, 1.0);
+    }
+  `
+});
+
+// ── 3단계: 화면에 예쁘게 출력
+const displayMaterial = new THREE.ShaderMaterial({
+  uniforms: { uState: { value: null } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D uState;
+    varying vec2 vUv;
+    void main() {
+      float b = texture2D(uState, vUv).g;
+      vec3 col = mix(vec3(0.02, 0.03, 0.12), vec3(0.1, 0.8, 0.7), smoothstep(0.05, 0.25, b));
+      col = mix(col, vec3(1.0, 0.95, 0.8), smoothstep(0.25, 0.4, b));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+// 시뮬레이션용 씬 (화면 꽉 채운 사각형 하나)
+const simScene = new THREE.Scene();
+const simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), initMaterial);
+simScene.add(simQuad);
+
+// 화면 출력용 씬
+const displayScene = new THREE.Scene();
+const displayCamera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 100);
+displayCamera.position.z = 1;
+displayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), displayMaterial));
+
+// ── 초기 상태를 rtA에 그려넣기 (딱 한 번)
+renderer.setRenderTarget(rtA);
+renderer.render(simScene, simCamera);
+renderer.setRenderTarget(null);
+simQuad.material = simMaterial;   // 이제부터는 시뮬레이션 셰이더로 교체
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  // ── 핑퐁: 한 프레임에 여러 번 시뮬레이션 (안 그러면 너무 느리게 자람)
+  for (let i = 0; i < 10; i++) {
+    simMaterial.uniforms.uPrev.value = rtA.texture;   // A를 읽어서
+    renderer.setRenderTarget(rtB);                    // B에 쓴다
+    renderer.render(simScene, simCamera);
+    renderer.setRenderTarget(null);
+    [rtA, rtB] = [rtB, rtA];                          // 그리고 둘을 바꿔치기
+  }
+
+  displayMaterial.uniforms.uState.value = rtA.texture;
+  renderer.render(displayScene, displayCamera);
+}
+animate();
+</script>
+</body>
+</html>
