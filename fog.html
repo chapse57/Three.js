@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html>
+<body style="margin:0; overflow:hidden; background:#05060c">
+<div id="hud" style="position:fixed;top:10px;left:10px;color:#8ff;font:13px monospace;
+     background:rgba(0,0,0,.5);padding:8px 12px;border-radius:6px;line-height:1.6;z-index:10;white-space:pre">
+loading...
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ══════════════ ② 외형 노브 ══════════════
+const COUNT = 400000;   // 몇 개냐
+const SIZE  = 22.0;     // 얼마나 크냐  ← 60은 울트라와이드에서 너무 비쌌음
+const ALPHA = 0.05;     // 한 알이 얼마나 진하냐  ← 점이 작아진 만큼 올림
+// ══════════════ ① 형태 노브 ══════════════
+const BOX_W = 9.0;      // 안개 덩어리 가로/세로 폭
+const BOX_H = 3.0;      // 안개 덩어리 두께(높이)  ← 이게 0이면 판때기가 된다
+const DRIFT = 0.5;      // 얼마나 흐느적거리나
+// ═════════════════════════════════════════
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(1);   // 울트라와이드에서 2는 픽셀 4배. 안개는 어차피 뿌예서 티 안 남
+document.body.appendChild(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(0, 0.5, 7);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// ── ① 데이터: 판이 아니라 "부피"에 뿌린다
+const positions = new Float32Array(COUNT * 3);
+const seeds     = new Float32Array(COUNT);
+for (let i = 0; i < COUNT; i++) {
+  positions[i*3]   = (Math.random() - 0.5) * BOX_W;
+  positions[i*3+1] = (Math.random() - 0.5) * BOX_H;   // ← y가 0이 아니라 흩어져 있다
+  positions[i*3+2] = (Math.random() - 0.5) * BOX_W;
+  seeds[i] = Math.random();
+}
+
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geo.setAttribute('aSeed',    new THREE.BufferAttribute(seeds, 1));
+
+const material = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime:  { value: 0 },
+    uSize:  { value: SIZE },
+    uAlpha: { value: ALPHA },
+    uDrift: { value: DRIFT }
+  },
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    uniform float uTime, uSize, uDrift;
+    attribute float aSeed;
+    varying float vFade;
+    varying float vSeed;
+
+    void main() {
+      vec3 p = position;
+
+      // ③ 움직임: 파도가 아니라 제각각 느린 표류
+      float s = aSeed * 6.283;
+      p.x += sin(uTime * 0.20 + s * 3.0) * uDrift;
+      p.y += sin(uTime * 0.13 + s * 5.0) * uDrift * 0.4;
+      p.z += cos(uTime * 0.17 + s * 4.0) * uDrift;
+
+      // 상자 모서리가 안 보이게 가장자리를 흐리게 (안 하면 네모난 안개가 됨)
+      vFade = 1.0 - smoothstep(2.5, 4.8, length(p.xz));
+      vFade *= 1.0 - smoothstep(0.6, 1.6, abs(p.y));
+
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = uSize / -mv.z;
+      gl_Position  = projectionMatrix * mv;
+      vSeed = aSeed;
+    }
+  `,
+  fragmentShader: `
+    uniform float uAlpha;
+    varying float vFade;
+    varying float vSeed;
+    void main() {
+      float d = length(gl_PointCoord - 0.5);
+      if (d > 0.5) discard;
+
+      // 가장자리를 아주 부드럽게 (안개 알갱이는 경계가 없어야 한다)
+      float soft = smoothstep(0.5, 0.0, d);
+      float alpha = soft * uAlpha * vFade;
+
+      vec3 col = mix(vec3(0.45, 0.55, 0.85), vec3(0.85, 0.80, 0.95), vSeed);
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+});
+
+scene.add(new THREE.Points(geo, material));
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const hud = document.getElementById('hud');
+const clock = new THREE.Clock();
+let frames = 0, acc = 0, fps = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  material.uniforms.uTime.value = clock.elapsedTime;
+  controls.update();
+  renderer.render(scene, camera);
+
+  acc += dt; frames++;
+  if (acc > 0.5) { fps = frames / acc; frames = 0; acc = 0; }
+  hud.textContent =
+    `COUNT: ${COUNT.toLocaleString()}\n` +
+    `SIZE : ${SIZE}\n` +
+    `ALPHA: ${ALPHA}\n` +
+    `BOX_H: ${BOX_H}   ← 0으로 바꾸면 다시 판때기\n` +
+    `FPS  : ${fps.toFixed(1)}`;
+}
+animate();
+</script>
+</body>
+</html>
